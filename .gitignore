@@ -1,0 +1,6 @@
+# local spot archive
+*.db
+*.db-shm
+*.db-wal
+
+node_modules/

@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Spots visualizer</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px system-ui, sans-serif; display: grid; grid-template-columns: 1fr 340px; grid-template-rows: auto 1fr; height: 100vh; }
+  header { grid-column: 1 / 3; padding: 8px 12px; background: #1d2733; color: #eee; display: flex; flex-wrap: wrap; gap: 14px; align-items: center; }
+  header input[type=range] { flex: 1; min-width: 200px; }
+  header label { display: flex; gap: 4px; align-items: center; }
+  #clock { font-variant-numeric: tabular-nums; min-width: 190px; font-weight: 600; }
+  #map { height: 100%; }
+  #list { overflow-y: auto; border-left: 1px solid #ccc; }
+  #list div { padding: 6px 10px; border-bottom: 1px solid #eee; cursor: pointer; }
+  #list div:hover { background: #f1f5f9; }
+  #list b { font-size: 15px; }
+  .dim { color: #667; font-size: 12px; }
+  .pota { color: #1a8f3c; } .sota { color: #c2410c; }
+  button { padding: 4px 10px; }
+  .spot { background: none; border: 0; }
+  .spot .dot { position: relative; width: 16px; height: 16px; border-radius: 50%; border: 1.5px solid #fff; box-shadow: 0 0 3px rgba(0,0,0,.5);
+    transition: opacity .45s ease, transform .45s cubic-bezier(.34,1.56,.64,1); }
+  .spot .dot.pota { background: #1a8f3c; } .spot .dot.sota { background: #c2410c; }
+  .spot .dot.enter { opacity: 0 !important; transform: scale(.2); }
+  .spot .dot.leave { opacity: 0 !important; transform: scale(.2); transition-duration: .35s; transition-timing-function: ease-in; }
+  .spot .dot.born::after { content: ''; position: absolute; inset: -2px; border-radius: 50%; border: 2px solid currentColor; animation: ring .9s ease-out forwards; }
+  .spot .dot.pota.born::after { color: #1a8f3c; } .spot .dot.sota.born::after { color: #c2410c; }
+  @keyframes ring { from { transform: scale(1); opacity: .8; } to { transform: scale(2.8); opacity: 0; } }
+  @media (prefers-reduced-motion: reduce) { .spot .dot, .spot .dot.born::after { transition: none; animation: none; } }
+</style>
+</head>
+<body>
+<header>
+  <button id="play">▶ Play</button>
+  <input id="slider" type="range" min="0" max="0" step="60">
+  <span id="clock"></span>
+  <label>Window <select id="win"><option>10</option><option selected>30</option><option>60</option><option>120</option></select> min</label>
+  <label>Speed <select id="speed"><option value="300">5 min/s</option><option value="900" selected>15 min/s</option><option value="3600">1 hr/s</option></select></label>
+  <label><input type="checkbox" id="pota" checked> <span style="color:#6fdc8c">POTA</span></label>
+  <label><input type="checkbox" id="sota" checked> <span style="color:#fdba74">SOTA</span></label>
+  <label>Mode <select id="mode"><option value="">all</option></select></label>
+  <span id="count"></span>
+</header>
+<div id="map"></div>
+<div id="list"></div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+const $ = (id) => document.getElementById(id);
+const map = L.map('map', { worldCopyJump: true }).setView([39, -98], 4);
+L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { attribution: '© OpenStreetMap', maxZoom: 18 }).addTo(map);
+const layer = L.layerGroup().addTo(map);
+const COLORS = { pota: '#1a8f3c', sota: '#c2410c' };
+let spots = [], markers = new Map(), timer = null, seq = 0;
+
+const fmtTime = (t) => new Date(t * 1000).toLocaleString([], { weekday: 'short', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', timeZoneName: 'short' });
+const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const band = (k) => k == null ? '' : (k / 1000).toFixed(k < 30000 ? 3 : 1) + ' MHz';
+
+async function load() {
+  const t = Number($('slider').value);
+  const mySeq = ++seq;
+  $('clock').textContent = fmtTime(t);
+  const data = await (await fetch(`/api/spots?t=${t}&window=${$('win').value}`)).json();
+  if (mySeq !== seq) return; // a newer request superseded this one
+  spots = data;
+  // refresh mode choices
+  const modes = [...new Set(spots.map((s) => s.mode).filter(Boolean))].sort();
+  const sel = $('mode'), cur = sel.value;
+  if (modes.join() !== [...sel.options].slice(1).map((o) => o.value).join()) {
+    sel.innerHTML = '<option value="">all</option>' + modes.map((m) => `<option ${m === cur ? 'selected' : ''}>${esc(m)}</option>`).join('');
+  }
+  render(t);
+}
+
+function render(t) {
+  const win = Number($('win').value) * 60, mode = $('mode').value;
+  const shown = spots.filter((s) => $(s.source).checked && (!mode || s.mode === mode));
+  const keep = new Set();
+  for (const s of shown) {
+    if (s.lat == null || s.lon == null) continue;
+    const key = `${s.source}:${s.activator}`;
+    keep.add(key);
+    const age = Math.max(0, Math.min(1, (t - s.spot_time) / win)); // 0 = fresh, 1 = about to expire
+    const opacity = 1 - age * 0.75;
+    let e = markers.get(key);
+    if (!e) {
+      const dot = document.createElement('div');
+      dot.className = `dot ${s.source} enter`;
+      const m = L.marker([s.lat, s.lon], { icon: L.divIcon({ className: 'spot', html: dot, iconSize: [16, 16] }) }).bindPopup(popup(s)).addTo(layer);
+      e = { m, dot };
+      markers.set(key, e);
+      // two frames so the browser registers the start state before transitioning to the end state
+      requestAnimationFrame(() => requestAnimationFrame(() => { dot.classList.remove('enter'); dot.classList.add('born'); dot.style.opacity = opacity; }));
+      setTimeout(() => dot.classList.remove('born'), 1000);
+    } else {
+      e.m.setLatLng([s.lat, s.lon]).setPopupContent(popup(s));
+      e.dot.style.opacity = opacity;
+    }
+  }
+  for (const [key, e] of markers) {
+    if (keep.has(key)) continue;
+    markers.delete(key);
+    e.dot.classList.add('leave');
+    setTimeout(() => layer.removeLayer(e.m), 400);
+  }
+  $('count').textContent = `${shown.length} on the air`;
+  $('list').innerHTML = shown.map((s) => `
+    <div data-k="${esc(s.source)}:${esc(s.activator)}">
+      <b class="${s.source}">${esc(s.activator)}</b> <span class="dim">${s.source.toUpperCase()}</span><br>
+      ${esc(s.ref)} ${s.ref_name ? '· ' + esc(s.ref_name) : ''}<br>
+      <span class="dim">${band(s.freq_khz)} ${esc(s.mode)} · ${Math.round((t - s.spot_time) / 60)} min ago</span>
+    </div>`).join('') || '<div class="dim">No spots in this window.</div>';
+}
+
+const popup = (s) => `<b>${esc(s.activator)}</b> (${s.source.toUpperCase()})<br>${esc(s.ref)} ${esc(s.ref_name)}<br>
+  ${band(s.freq_khz)} ${esc(s.mode)}<br><span class="dim">${fmtTime(s.spot_time)}<br>spotted by ${esc(s.spotter)}</span><br>${esc(s.comments)}`;
+
+$('list').addEventListener('click', (e) => {
+  const d = e.target.closest('div[data-k]'); const entry = d && markers.get(d.dataset.k);
+  if (entry) { map.setView(entry.m.getLatLng(), Math.max(map.getZoom(), 6)); entry.m.openPopup(); }
+});
+
+for (const id of ['win', 'mode', 'pota', 'sota']) $(id).addEventListener('change', () => id === 'win' ? load() : render(Number($('slider').value)));
+$('slider').addEventListener('input', load);
+
+$('play').addEventListener('click', () => {
+  if (timer) { clearInterval(timer); timer = null; $('play').textContent = '▶ Play'; return; }
+  const sl = $('slider');
+  if (Number(sl.value) >= Number(sl.max)) sl.value = sl.min;
+  $('play').textContent = '⏸ Pause';
+  timer = setInterval(() => {
+    const next = Number(sl.value) + Number($('speed').value) / 4; // 4 ticks per second
+    sl.value = Math.min(next, sl.max);
+    load();
+    if (Number(sl.value) >= Number(sl.max)) $('play').click();
+  }, 250);
+});
+
+(async () => {
+  const r = await (await fetch('/api/range')).json();
+  if (r.min == null) { $('clock').textContent = 'No spots yet'; return; }
+  const sl = $('slider');
+  sl.min = Math.floor(r.min / 60) * 60; sl.max = Math.ceil(r.max / 60) * 60; sl.value = sl.max;
+  load();
+})();
+</script>
+</body>
+</html>

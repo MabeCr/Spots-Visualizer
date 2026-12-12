@@ -1,0 +1,13 @@
+[Unit]
+Description=spotscrub: push the spot archive to the data branch on GitHub
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=@USER@
+WorkingDirectory=@DIR@
+Environment=NODE=@NODE@
+ExecStart=/bin/bash @DIR@/deploy/sync-data.sh
+NoNewPrivileges=true
+PrivateTmp=true

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <title>Spots visualizer</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<link rel="stylesheet" href="/vendor/leaflet/leaflet.css">
+<link rel="stylesheet" href="vendor/leaflet/leaflet.css">
 <style>
   * { box-sizing: border-box; }
   body { margin: 0; font: 14px system-ui, sans-serif; display: grid; grid-template-columns: 1fr 340px; grid-template-rows: auto 1fr; height: 100vh; }
@@ -37,6 +37,7 @@
   <button id="play">▶ Play</button>
   <input id="slider" type="range" min="0" max="0" step="60">
   <span id="clock"></span>
+  <label>Day <input type="date" id="day"></label>
   <label>Window <select id="win"><option>10</option><option selected>30</option><option>60</option><option>120</option></select> min</label>
   <label>Speed <select id="speed"><option value="300">5 min/s</option><option value="900" selected>15 min/s</option><option value="3600">1 hr/s</option></select></label>
   <label><input type="checkbox" id="pota" checked> <span style="color:#6fdc8c">POTA</span></label>
@@ -47,9 +48,11 @@
 <div id="map"></div>
 <div id="list"></div>
 
-<script src="/vendor/leaflet/leaflet.js"></script>
-<script>
+<script src="vendor/leaflet/leaflet.js"></script>
+<script type="module">
+import { createSource } from './source.js';
 const $ = (id) => document.getElementById(id);
+let source;
 const map = L.map('map', { worldCopyJump: true }).setView([39, -98], 4);
 L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { attribution: '© OpenStreetMap', maxZoom: 18 }).addTo(map);
 const layer = L.layerGroup().addTo(map);
@@ -64,7 +67,8 @@ async function load() {
   const t = Number($('slider').value);
   const mySeq = ++seq;
   $('clock').textContent = fmtTime(t);
-  const data = await (await fetch(`/api/spots?t=${t}&window=${$('win').value}`)).json();
+  $('day').value = ymd(t);
+  const data = await source.spots(t, Number($('win').value));
   if (mySeq !== seq) return; // a newer request superseded this one
   spots = data;
   // refresh mode choices
@@ -119,6 +123,19 @@ function render(t) {
 const popup = (s) => `<b>${esc(s.activator)}</b> (${s.source.toUpperCase()})<br>${esc(s.ref)} ${esc(s.ref_name)}<br>
   ${band(s.freq_khz)} ${esc(s.mode)}<br><span class="dim">${fmtTime(s.spot_time)}<br>spotted by ${esc(s.spotter)}</span><br>${esc(s.comments)}`;
 
+const pad = (n) => String(n).padStart(2, '0');
+const ymd = (t) => { const d = new Date(t * 1000); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
+
+// Jump to the start of the chosen day (your local midnight), kept inside the archived range.
+$('day').addEventListener('change', () => {
+  const [y, m, d] = $('day').value.split('-').map(Number);
+  if (!y) return;
+  const sl = $('slider');
+  const want = Math.floor(new Date(y, m - 1, d).getTime() / 1000 / 60) * 60;
+  sl.value = Math.min(Math.max(want, Number(sl.min)), Number(sl.max));
+  load();
+});
+
 $('list').addEventListener('click', (e) => {
   const d = e.target.closest('div[data-k]'); const entry = d && markers.get(d.dataset.k);
   if (entry) { map.setView(entry.m.getLatLng(), Math.max(map.getZoom(), 6)); entry.m.openPopup(); }
@@ -141,8 +158,10 @@ $('play').addEventListener('click', () => {
 });
 
 (async () => {
-  const r = await (await fetch('/api/range')).json();
+  source = await createSource();
+  const r = await source.range();
   if (r.min == null) { $('clock').textContent = 'No spots yet'; return; }
+  $('day').min = ymd(r.min); $('day').max = ymd(r.max);
   const sl = $('slider');
   sl.min = Math.floor(r.min / 60) * 60; sl.max = Math.ceil(r.max / 60) * 60; sl.value = sl.max;
   load();

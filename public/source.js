@@ -1,0 +1,81 @@
+// Where the page gets its spots from. Two modes, picked automatically:
+//   server  api/range and api/spots from server.js (running on the Pi or your computer)
+//   static  data/index.json and the day files under data/ (GitHub Pages, or any static host)
+// Both give the page the same two calls: range() and spots(t, windowMinutes).
+// All URLs are relative, so the page works from a sub-path like /Spots-Visualizer/.
+
+export const dayOf = (epoch) => new Date(epoch * 1000).toISOString().slice(0, 10);
+
+export function parseJsonl(text) {
+  const rows = [];
+  for (const line of text.split('\n')) {
+    if (!line) continue;
+    try { rows.push(JSON.parse(line)); } catch { /* skip a damaged line */ }
+  }
+  return rows;
+}
+
+// Latest spot per (source, activator) within (from, to], newest first. Same rule as server.js.
+export function latestPerActivator(rows, from, to) {
+  const best = new Map();
+  for (const r of rows) {
+    if (!(r.spot_time > from && r.spot_time <= to)) continue;
+    const key = `${r.source}\u0000${r.activator}`;
+    const cur = best.get(key);
+    if (!cur || r.spot_time > cur.spot_time ||
+        (r.spot_time === cur.spot_time && String(r.spot_id) > String(cur.spot_id))) best.set(key, r);
+  }
+  return [...best.values()].sort((a, b) => b.spot_time - a.spot_time);
+}
+
+function serverSource(fetchFn) {
+  return {
+    mode: 'server',
+    async range() { return (await fetchFn('api/range')).json(); },
+    async spots(t, windowMin) { return (await fetchFn(`api/spots?t=${t}&window=${windowMin}`)).json(); },
+  };
+}
+
+function staticSource(fetchFn) {
+  let index = null;
+  const cache = new Map(); // date -> rows
+  const loadIndex = async () => {
+    const res = await fetchFn('data/index.json');
+    if (!res.ok) return { days: [] };
+    return res.json();
+  };
+  const loadDay = async (entry) => {
+    if (!cache.has(entry.date)) {
+      const res = await fetchFn(`data/${entry.path}`);
+      cache.set(entry.date, res.ok ? parseJsonl(await res.text()) : []);
+    }
+    return cache.get(entry.date);
+  };
+  return {
+    mode: 'static',
+    async range() {
+      index = await loadIndex();
+      if (!index.days.length) return { min: null, max: null };
+      return { min: index.days[0].first, max: index.days[index.days.length - 1].last };
+    },
+    async spots(t, windowMin) {
+      if (!index) index = await loadIndex();
+      const from = t - windowMin * 60;
+      const wanted = new Set([dayOf(from), dayOf(t)]);
+      const rows = [];
+      for (const entry of index.days) if (wanted.has(entry.date)) rows.push(...await loadDay(entry));
+      return latestPerActivator(rows, from, t);
+    },
+  };
+}
+
+export async function createSource(fetchFn = (...a) => fetch(...a)) {
+  try {
+    const res = await fetchFn('api/range');
+    if (res.ok && (res.headers.get('content-type') ?? '').includes('json')) {
+      const body = await res.json();
+      if (body && 'min' in body) return serverSource(fetchFn);
+    }
+  } catch { /* no server here */ }
+  return staticSource(fetchFn);
+}

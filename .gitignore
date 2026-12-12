@@ -4,3 +4,7 @@
 *.db-wal
 
 node_modules/
+
+# generated or local-only
+.data-clone/
+public/data/

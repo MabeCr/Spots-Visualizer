@@ -1,7 +1,8 @@
 // Quick sanity check of spots.db: node check.js [path-to-db]
 import { DatabaseSync } from 'node:sqlite';
+import { resolveDbPath } from './paths.js';
 
-const db = new DatabaseSync(process.argv[2] ?? 'spots.db', { readOnly: true });
+const db = new DatabaseSync(resolveDbPath(process.argv[2]), { readOnly: true });
 console.table(db.prepare(`
   SELECT source,
          COUNT(*)                         AS spots,

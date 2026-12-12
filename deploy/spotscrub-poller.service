@@ -1,0 +1,17 @@
+[Unit]
+Description=spotscrub poller (archives POTA and SOTA spots)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=@USER@
+WorkingDirectory=@DIR@
+ExecStart=@NODE@ --disable-warning=ExperimentalWarning poller.js
+Restart=always
+RestartSec=15
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

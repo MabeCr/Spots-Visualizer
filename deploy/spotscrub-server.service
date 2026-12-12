@@ -1,0 +1,17 @@
+[Unit]
+Description=spotscrub web viewer (map and time slider over the spot archive)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=@USER@
+WorkingDirectory=@DIR@
+ExecStart=@NODE@ --disable-warning=ExperimentalWarning server.js --host 0.0.0.0 --port @PORT@
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

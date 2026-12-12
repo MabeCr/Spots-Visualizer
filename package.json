@@ -1,13 +1,15 @@
 {
   "name": "spotscrub",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "description": "Archive POTA and SOTA spots so a day can be scrubbed through later.",
   "engines": { "node": ">=22.13" },
   "scripts": {
-    "poll": "node poller.js",
-    "once": "node poller.js --once",
-    "test": "node test.js"
+    "poll": "node --disable-warning=ExperimentalWarning poller.js",
+    "once": "node --disable-warning=ExperimentalWarning poller.js --once",
+    "serve": "node --disable-warning=ExperimentalWarning server.js",
+    "check": "node --disable-warning=ExperimentalWarning check.js",
+    "test": "node --disable-warning=ExperimentalWarning test.js"
   }
 }

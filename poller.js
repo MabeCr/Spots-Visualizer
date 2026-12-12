@@ -9,6 +9,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
 import { readFileSync } from 'node:fs';
+import { resolveDbPath } from './paths.js';
 
 const POTA_URL = 'https://api.pota.app/spot/activator';
 // SOTA: how many recent spots to ask for each pass. Raise it if you poll slowly.
@@ -292,6 +293,15 @@ export async function pollOnce(db, fetchFn = fetch) {
   return result;
 }
 
+// Clear the stored original JSON on spots first seen more than `days` days ago.
+// The parsed columns stay. Freed space is reused by later rows, so the file stops growing
+// from this source of data rather than shrinking.
+export function pruneRaw(db, days, now = Math.floor(Date.now() / 1000)) {
+  const info = db.prepare('UPDATE spots SET raw = NULL WHERE raw IS NOT NULL AND fetched_at < ?')
+    .run(now - days * 86400);
+  return Number(info.changes);
+}
+
 // ---------- main ----------
 
 function arg(name, fallback) {
@@ -307,7 +317,12 @@ Usage:
 Options:
   --once            Poll once, then exit (default: loop forever)
   --interval <sec>  Seconds between polls (default: 120, minimum: 60)
-  --db <path>       SQLite database file (default: spots.db)
+  --db <path>       SQLite database file (default: spots.db next to the code,
+                    or the SPOTS_DB environment variable)
+  --keep-raw-days <n>
+                    Each spot stores its original JSON. After n days (default: 30)
+                    that copy is cleared to keep the database small; the parsed
+                    columns are kept forever. 0 keeps the raw JSON forever.
   -h, --help        Show this help and exit
   -v, --version     Show the version and exit
 
@@ -323,7 +338,7 @@ Related:
 Needs Node 22.13 or newer. Add --disable-warning=ExperimentalWarning after
 'node' to hide the node:sqlite warning.`;
 
-const FLAGS_WITH_VALUE = new Set(['--db', '--interval']);
+const FLAGS_WITH_VALUE = new Set(['--db', '--interval', '--keep-raw-days']);
 const FLAGS = new Set(['--once', '--help', '-h', '--version', '-v']);
 
 // Returns an error message for bad command-line input, or null when it is fine.
@@ -334,6 +349,7 @@ export function checkArgs(argv) {
       const v = argv[i + 1];
       if (v == null || v.startsWith('--')) return `${a} needs a value`;
       if (a === '--interval' && !(Number(v) >= 60)) return '--interval must be a number of seconds, 60 or more (be polite to the feeds)';
+      if (a === '--keep-raw-days' && !(Number(v) >= 0)) return '--keep-raw-days must be a number of days, 0 or more (0 keeps the raw JSON forever)';
       i++;
     } else if (!FLAGS.has(a)) {
       return `unknown option: ${a}`;
@@ -352,26 +368,49 @@ async function main() {
   }
   const problem = checkArgs(args);
   if (problem) { console.error(`poller: ${problem}\n\nRun 'node poller.js --help' for usage.`); process.exit(2); }
-  const dbPath = arg('db', 'spots.db');
+  const dbPath = resolveDbPath(arg('db'));
   const intervalS = Number(arg('interval', 120));
+  const keepRawDays = Number(arg('keep-raw-days', 30));
   const once = process.argv.includes('--once');
   const db = openDb(dbPath);
 
   const stamp = () => new Date().toISOString().replace('T', ' ').slice(0, 19) + 'Z';
   const fmt = (name, r) => (r.error ? `${name}: ERROR ${r.error}` : `${name}: +${r.added}/${r.seen}`);
 
+  let running = false; // a slow pass (say, the first summit-list download) must not overlap the next
+  let lastPrune = 0;
   const pass = async () => {
-    const r = await pollOnce(db);
-    console.log(`${stamp()}  ${fmt('pota', r.pota)}  ${fmt('sota', r.sota)}`);
-    if (r.summits?.loaded) console.log(`${stamp()}  loaded ${r.summits.loaded} SOTA summits`);
-    if (r.summits?.error) console.log(`${stamp()}  summit list: ERROR ${r.summits.error}`);
+    if (running) { console.log(`${stamp()}  previous pass still running, skipping this one`); return; }
+    running = true;
+    try {
+      const r = await pollOnce(db);
+      console.log(`${stamp()}  ${fmt('pota', r.pota)}  ${fmt('sota', r.sota)}`);
+      if (r.summits?.loaded) console.log(`${stamp()}  loaded ${r.summits.loaded} SOTA summits`);
+      if (r.summits?.error) console.log(`${stamp()}  summit list: ERROR ${r.summits.error}`);
+      const now = Math.floor(Date.now() / 1000);
+      if (keepRawDays > 0 && now - lastPrune > 86400) {
+        lastPrune = now;
+        const n = pruneRaw(db, keepRawDays, now);
+        if (n) console.log(`${stamp()}  cleared raw JSON from ${n} spots older than ${keepRawDays} days`);
+      }
+    } finally {
+      running = false;
+    }
   };
 
-  await pass();
+  // A failed pass is logged, not fatal: the loop (or the service manager) carries on.
+  try {
+    await pass();
+  } catch (e) {
+    console.error(`${stamp()}  pass failed:`, e);
+    if (once) process.exitCode = 1;
+  }
   if (once) return db.close();
 
   let stopping = false;
-  const timer = setInterval(() => { if (!stopping) pass().catch(console.error); }, intervalS * 1000);
+  const timer = setInterval(() => {
+    if (!stopping) pass().catch((e) => console.error(`${stamp()}  pass failed:`, e));
+  }, intervalS * 1000);
   const stop = () => { stopping = true; clearInterval(timer); db.close(); process.exit(0); };
   process.on('SIGINT', stop);
   process.on('SIGTERM', stop);

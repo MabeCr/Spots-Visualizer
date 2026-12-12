@@ -1,5 +1,10 @@
 import assert from 'node:assert/strict';
-import { openDb, pollOnce, parseUtc, parseCsvLine, ensureSummits } from './poller.js';
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { openDb, pollOnce, parseUtc, parseCsvLine, ensureSummits, pruneRaw, checkArgs } from './poller.js';
+import { resolveDbPath, projectDir } from './paths.js';
 
 const pota = [
   { spotId: 1, activator: 'iu2uvq', frequency: '14028', mode: 'CW', reference: 'IT-1241',
@@ -106,5 +111,71 @@ const r3 = await pollOnce(db, async (u) =>
   u.includes('pota.app') ? { ok: false, status: 503 } : mockFetch(u));
 assert.match(r3.pota.error, /503/);
 assert.equal(r3.sota.error, undefined);
+
+// ---------- raw JSON pruning ----------
+const dbp = openDb(':memory:');
+const insP = dbp.prepare(`INSERT INTO spots (source,spot_id,activator,spot_time,fetched_at,raw)
+                          VALUES ('pota',?,'K1ABC',1,?,'{"x":1}')`);
+const nowP = 1_800_000_000;
+insP.run('old', nowP - 40 * 86400);
+insP.run('new', nowP - 2 * 86400);
+assert.equal(pruneRaw(dbp, 30, nowP), 1);
+assert.equal(dbp.prepare("SELECT raw FROM spots WHERE spot_id='old'").get().raw, null);
+assert.equal(dbp.prepare("SELECT raw FROM spots WHERE spot_id='new'").get().raw, '{"x":1}');
+assert.equal(pruneRaw(dbp, 30, nowP), 0, 'second run changes nothing');
+
+// ---------- argument checking and database path ----------
+assert.equal(checkArgs(['--keep-raw-days', '0']), null);
+assert.match(checkArgs(['--keep-raw-days', '-1']), /keep-raw-days/);
+assert.match(checkArgs(['--keep-raw-days']), /needs a value/);
+assert.equal(resolveDbPath(undefined), path.join(projectDir, 'spots.db'), 'default is next to the code');
+assert.equal(resolveDbPath('x.db'), path.resolve('x.db'), 'explicit paths are relative to the cwd');
+
+// ---------- the server, run for real ----------
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'spotscrub-'));
+const dbFile = path.join(tmp, 'spots.db');
+const srv = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', 'server.js', '--port', '0', '--db', dbFile],
+  { cwd: projectDir, stdio: ['ignore', 'pipe', 'inherit'] });
+try {
+  const base = await new Promise((resolve, reject) => {
+    let buf = '';
+    srv.stdout.on('data', (d) => { buf += d; const m = buf.match(/http:\/\/[\d.]+:(\d+)/); if (m) resolve(`http://127.0.0.1:${m[1]}`); });
+    srv.on('exit', (c) => reject(new Error(`server exited early (${c})`)));
+    setTimeout(() => reject(new Error('server did not start')), 8000);
+  });
+  const get = (p) => fetch(base + p);
+
+  // starts fine with no database, and answers with empty data instead of crashing
+  assert.deepEqual(await (await get('/api/range')).json(), { min: null, max: null });
+  assert.deepEqual(await (await get('/api/spots?t=1000&window=30')).json(), []);
+
+  // once the poller creates it, the same running server picks it up
+  const dbs = openDb(dbFile);
+  const nowS = Math.floor(Date.now() / 1000);
+  dbs.prepare(`INSERT INTO spots (source,spot_id,activator,ref,spot_time,fetched_at,lat,lon,raw)
+               VALUES ('pota','1','K1ABC','US-1',?,?,40,-70,'{"secret":1}')`).run(nowS, nowS);
+  const range = await (await get('/api/range')).json();
+  assert.equal(range.max, nowS);
+  const rows = await (await get(`/api/spots?t=${nowS}&window=30`)).json();
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].activator, 'K1ABC');
+  assert.equal('raw' in rows[0], false, 'raw JSON is not sent to the browser');
+  assert.equal((await get('/api/spots?t=abc')).status, 400);
+  dbs.close();
+
+  // static files: right content types, nothing outside public/
+  assert.match((await get('/')).headers.get('content-type'), /text\/html/);
+  assert.match((await get('/vendor/leaflet/leaflet.js')).headers.get('content-type'), /javascript/);
+  assert.match((await get('/vendor/leaflet/leaflet.css')).headers.get('content-type'), /text\/css/);
+  assert.equal((await get('/vendor/leaflet/images/layers.png')).headers.get('content-type'), 'image/png');
+  assert.equal((await get('/nope.html')).status, 404);
+  assert.equal((await get('/%2e%2e/package.json')).status, 404);
+  assert.equal((await get('/..%2fpackage.json')).status, 404);
+  assert.equal((await get('/vendor/')).status, 404, 'a directory is not a file');
+  assert.equal((await fetch(base + '/', { method: 'POST' })).status, 405);
+} finally {
+  srv.kill();
+  fs.rmSync(tmp, { recursive: true, force: true });
+}
 
 console.log('all tests passed');

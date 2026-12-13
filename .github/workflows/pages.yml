@@ -1,18 +1,13 @@
-# Publishes the viewer to GitHub Pages: the page from public/ on this branch, plus the day files
-# from the `data` branch (pushed by the Pi) under data/.
+# Publishes a snapshot of the viewer to GitHub Pages: the page from public/ on the branch you run it
+# from, plus the day files from the `data` branch (pushed by the Pi) under data/.
+#
+# This only runs when you start it (Actions tab > Publish viewer to GitHub Pages > Run workflow).
+# The live view is the server on the Pi; this is for sharing the archive as it stood at that moment.
 #
 # One-time setup: repo Settings > Pages > Build and deployment > Source: "GitHub Actions".
-#
-# It runs when this branch changes, once an hour (a few minutes after the Pi's push), and on demand
-# from the Actions tab. The hourly run is what picks up new data, so the site is up to about an hour
-# behind the Pi.
 name: Publish viewer to GitHub Pages
 
 on:
-  push:
-    branches: [main]
-  schedule:
-    - cron: '20 * * * *'
   workflow_dispatch:
 
 permissions:

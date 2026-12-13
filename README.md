@@ -17,7 +17,7 @@ poller first ran.
 | `export.js` | Writes `spots.db` out as one text file per UTC day plus an index, for the `data` branch. |
 | `check.js` | Prints what is in the database. |
 | `deploy/` | systemd units and installer for a Raspberry Pi, and `sync-data.sh`, which pushes the archive to GitHub. |
-| `.github/workflows/pages.yml` | Publishes the viewer and the archive to GitHub Pages. |
+| `.github/workflows/pages.yml` | Optional: publishes a snapshot of the viewer and the archive to GitHub Pages when you run it. |
 
 Needs **Node 22.13 or newer**. There is nothing to `npm install`: it uses the built-in `fetch` and
 `node:sqlite`.
@@ -76,28 +76,54 @@ Node versions or move the folder, run the installer again.
 - **Network exposure.** The service listens on all interfaces so other devices can reach it, and there
   is no login. Keep it on your home network; do not port-forward it to the internet. Running
   `node server.js` by hand listens on this machine only unless you pass `--host 0.0.0.0`.
-- **SD card and database size.** Each spot stores its original JSON for a month by default
-  (`--keep-raw-days`, 0 keeps it forever), after which only the parsed columns remain. Check
-  `ls -lh spots.db` after a day or two to see your growth rate. If the file gets large, move it to a USB
-  drive and set `SPOTS_DB=/path/to/spots.db` for both services (for example with
-  `sudo systemctl edit spotscrub-poller`, adding an `[Service]` section with `Environment=SPOTS_DB=...`).
+- **SD card writes and database size.** The poller writes each pass's new spots in a single transaction
+  and runs SQLite with `synchronous=NORMAL`, which is the usual pairing with WAL. In a benchmark of 10,000
+  spots that came to about 3 MB of writes per 1,000 spots, and a few dozen fsyncs in total (storing each spot
+  on its own took about 19 MB per 1,000 spots and one fsync per spot). The cost of `synchronous=NORMAL` is
+  that a power cut can lose the last few seconds of spots; it cannot corrupt the database. For scale: in the
+  first minutes of real data, POTA added around 10 spots a minute, which if it held all day would be
+  roughly 15,000 spots a day. At that rate that is on the order of 40 MB of writes a day. The database grows
+  by about 0.5 KB per spot while raw JSON is kept, so a few MB a day. All of these are estimates from short
+  samples: check `ls -lh spots.db` and `npm run check` after a few days. Each spot also stores its original
+  JSON for 30 days by default (`--keep-raw-days`, 0 keeps it forever), after which only the parsed columns
+  remain. If the file ever gets large, move it to a USB drive and set `SPOTS_DB=/path/to/spots.db` for both
+  services (for example with `sudo systemctl edit spotscrub-poller`, adding an `[Service]` section with
+  `Environment=SPOTS_DB=...`).
 - **Clock.** The Pi has no battery-backed clock, so it relies on network time after boot. Raspberry Pi OS
   does this by default.
 - **The map needs internet on the viewing device.** Leaflet is served from the Pi, but map tiles come from
   OpenStreetMap's public servers, which expect light use.
 
+## See it live
+
+The viewer on the Pi reads the database the poller is writing, so it is never more than one poll
+(about 2 minutes) behind. Open `http://<pi-hostname>.local:3000` from any device on your home network.
+
+### From outside the house
+
+The simplest private way is [Tailscale](https://tailscale.com/download), which puts your devices on a private
+network without opening anything on your router. As far as I know the free personal plan is enough:
+
+1. On the Pi: `curl -fsSL https://tailscale.com/install.sh | sh`, then `sudo tailscale up` and sign in.
+2. Install Tailscale on your phone or laptop and sign in to the same account.
+3. Open `http://<pi-name>:3000`, using the Pi's name or its `100.x.y.z` address from the Tailscale admin page.
+
+Do not port-forward the viewer to the internet: it has no login. If you would rather have a public address,
+put something with authentication in front of it (Cloudflare Tunnel with Cloudflare Access, for example).
+
 ## Publish the archive to GitHub
 
-The Pi keeps polling every 2 minutes. Once an hour it can also export the archive and push it to a `data`
-branch of this repo, so the long-term copy lives on GitHub (a backup if the SD card dies) and GitHub Pages
-can show it from anywhere.
+The live view stays on the Pi. Once an hour the Pi can also export the archive and push it to a `data`
+branch of this repo, so the long-term copy lives on GitHub: a backup if the SD card dies, and an optional
+source for a shareable snapshot on GitHub Pages.
 
 - **What gets pushed:** one file per UTC day, `data/2026/12/2026-12-12.jsonl` (one spot per line, parsed
   fields only), plus `data/index.json`. The branch is an orphan with no shared history with `main`. Files
   only grow at the end while their day is current, and nothing is committed when nothing changed.
-- **Size:** a day should be on the order of a megabyte of text, and much less once git compresses it, but
-  that is an estimate. After a few days, check the real numbers. If the branch ever gets unwieldy, squash it
-  or start a new repo per year, because git keeps history forever.
+- **Size:** at the rate seen in the first few minutes (roughly 10 spots a minute), a day is a few megabytes
+  of text before git compresses it. Real data compresses much less well than test data, so measure rather
+  than trust this: after a few days, look at the size of the `data` branch. If it ever gets unwieldy, squash
+  it or start a new repo per year, because git keeps history forever.
 - **Public or private:** a public repo makes the archive public. These are already public spots.
 
 ### Give the Pi permission to push
@@ -132,20 +158,19 @@ bash deploy/install-pi.sh --sync      # adds a timer that does this at five past
 Look at the branch on GitHub to confirm it worked. Logs: `journalctl -u spotscrub-sync`; run one now with
 `sudo systemctl start spotscrub-sync.service`.
 
-### Show it on GitHub Pages
+### Optional: a shareable snapshot on GitHub Pages
 
-1. Merge this into `main` (scheduled workflows only run from the default branch).
+This is not the live view. It publishes the page plus the archive as it stood when you ran it, so you can
+share the archive with someone who cannot reach your Pi. It runs only when you start it.
+
+1. Merge this into `main`.
 2. **Settings > Pages > Build and deployment > Source: GitHub Actions.** (Pages for a private repository
    needs a paid GitHub plan.)
-3. **Actions > Publish viewer to GitHub Pages > Run workflow** once. The address is shown on the run and
-   under Settings > Pages.
+3. **Actions > Publish viewer to GitHub Pages > Run workflow.** The address is shown on the run and under
+   Settings > Pages. Run it again whenever you want the snapshot refreshed.
 
-The workflow combines `public/` from `main` with the day files from the `data` branch. It runs when
-`main` changes and once an hour at :20, a few minutes after the Pi's push, so the site is up to about an
-hour behind. The page has no server there, so it loads the day files directly and does the time window
-in your browser.
-
-To look at the archive on your own computer the same way, copy `data/` from a checkout of the `data`
+On Pages there is no server, so the page loads the day files directly and does the time window in your
+browser. To look at the archive that way on your own computer, copy `data/` from a checkout of the `data`
 branch into `public/data/` (that folder is git-ignored) and serve `public/` with any static file server.
 
 ## Configuration

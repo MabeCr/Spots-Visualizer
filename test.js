@@ -178,4 +178,35 @@ try {
   fs.rmSync(tmp, { recursive: true, force: true });
 }
 
+// ---------- write load: transactions and pragmas ----------
+{
+  const dbw = openDb(':memory:');
+  assert.equal(dbw.prepare('PRAGMA synchronous').get().synchronous, 1, 'synchronous=NORMAL');
+
+  // a malformed item in a feed loses only itself, not the rest of the pass
+  const odd = [null, { spotId: 7, activator: 'K7OK', frequency: '7100', mode: 'SSB', reference: 'US-7',
+    spotTime: '2026-12-11T11:00:00', latitude: 1, longitude: 2 }, 'junk', 42];
+  const fetchOdd = async (url) => {
+    const ok = (b) => ({ ok: true, status: 200, headers: { get: () => 'application/json' }, json: async () => b, text: async () => '' });
+    return url.includes('pota.app') ? ok(odd) : ok([]);
+  };
+  const ro = await pollOnce(dbw, fetchOdd);
+  assert.equal(ro.pota.added, 1);
+  assert.equal(dbw.prepare("SELECT COUNT(*) c FROM spots WHERE activator='K7OK'").get().c, 1);
+  dbw.exec('BEGIN'); dbw.exec('ROLLBACK'); // would throw if a pass left a transaction open
+
+  // if storing fails part-way, nothing from that feed is half-written, and the next pass still works
+  const dbf = openDb(':memory:');
+  dbf.exec(`CREATE TRIGGER boom BEFORE INSERT ON spots WHEN NEW.spot_id = '9' BEGIN SELECT RAISE(ABORT, 'boom'); END`);
+  const feedBoom = [1, 2, 9, 3].map((i) => ({ spotId: i, activator: 'K' + i, frequency: '7100', mode: 'CW',
+    reference: 'US-1', spotTime: '2026-12-11T11:0' + i + ':00', latitude: 1, longitude: 2 }));
+  const fetchBoom = async (url) => ({ ok: true, status: 200, headers: { get: () => 'application/json' },
+    json: async () => (url.includes('pota.app') ? feedBoom : []), text: async () => '' });
+  const rb = await pollOnce(dbf, fetchBoom);
+  assert.match(rb.pota.error, /boom/);
+  assert.equal(dbf.prepare('SELECT COUNT(*) c FROM spots').get().c, 0, 'rolled back, no partial pass');
+  dbf.exec('DROP TRIGGER boom');
+  assert.equal((await pollOnce(dbf, fetchBoom)).pota.added, 4, 'next pass recovers');
+}
+
 console.log('all tests passed');

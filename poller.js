@@ -30,6 +30,10 @@ export function openDb(path = 'spots.db') {
   const db = new DatabaseSync(path);
   db.exec(`
     PRAGMA journal_mode = WAL;
+    -- NORMAL is the usual pairing with WAL: far fewer fsyncs (kinder to an SD card). A power cut
+    -- can lose the last few seconds of spots but cannot corrupt the database.
+    PRAGMA synchronous = NORMAL;
+    PRAGMA busy_timeout = 5000;
     CREATE TABLE IF NOT EXISTS spots (
       source     TEXT NOT NULL,      -- 'pota' | 'sota'
       spot_id    TEXT NOT NULL,      -- id from the source feed
@@ -223,6 +227,22 @@ function summitCoords(db, ref) {
 // Last SOTA epoch seen, kept in memory per database handle.
 const lastSotaEpoch = new WeakMap();
 
+// Run fn inside one transaction: one commit (and one set of disk writes) per feed per pass,
+// instead of one per spot. Never call this with an await inside fn.
+function inTransaction(db, fn) {
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const result = fn();
+    db.exec('COMMIT');
+    return result;
+  } catch (e) {
+    try { db.exec('ROLLBACK'); } catch { /* already rolled back */ }
+    throw e;
+  }
+}
+
+const safely = (fn, item) => { try { return fn(item); } catch { return null; } };
+
 export async function pollOnce(db, fetchFn = fetch) {
   const now = Math.floor(Date.now() / 1000);
   const insert = db.prepare(`
@@ -247,11 +267,14 @@ export async function pollOnce(db, fetchFn = fetch) {
 
   try {
     const feed = await getJson(POTA_URL, fetchFn);
-    let added = 0;
-    for (const s of feed) {
-      const r = normalizePota(s);
-      if (r) added += store(r);
-    }
+    const added = inTransaction(db, () => {
+      let n = 0;
+      for (const s of feed) {
+        const r = safely(normalizePota, s); // one malformed item must not lose the whole pass
+        if (r) n += store(r);
+      }
+      return n;
+    });
     result.pota = { seen: feed.length, added };
   } catch (e) {
     result.pota = { error: e.message };
@@ -274,17 +297,20 @@ export async function pollOnce(db, fetchFn = fetch) {
     if (feed.some((s) => s.associationCode === 'DEPRECATED')) {
       throw new Error('SOTA endpoint reports it is deprecated; check https://api-db2.sota.org.uk/docs');
     }
-    let added = 0;
-    for (const s of feed) {
-      const r = normalizeSota(s);
-      if (!r) continue;
-      const known = db.prepare('SELECT 1 FROM spots WHERE source=? AND spot_id=?').get(r.source, r.spot_id);
-      if (known) continue; // skip the summit lookup for spots we already have
-      const c = summitCoords(db, r.ref);
-      r.lat = c.lat;
-      r.lon = c.lon;
-      added += store(r);
-    }
+    const isKnown = db.prepare('SELECT 1 FROM spots WHERE source=? AND spot_id=?');
+    const added = inTransaction(db, () => {
+      let n = 0;
+      for (const s of feed) {
+        const r = safely(normalizeSota, s);
+        if (!r) continue;
+        if (isKnown.get(r.source, r.spot_id)) continue; // skip the summit lookup for spots we already have
+        const c = summitCoords(db, r.ref);
+        r.lat = c.lat;
+        r.lon = c.lon;
+        n += store(r);
+      }
+      return n;
+    });
     result.sota = { seen: feed.length, added };
     if (epoch) lastSotaEpoch.set(db, epoch);
   } catch (e) {

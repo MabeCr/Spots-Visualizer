@@ -12,6 +12,6 @@
     "check": "node --disable-warning=ExperimentalWarning check.js",
     "export": "node --disable-warning=ExperimentalWarning export.js",
     "sync": "bash deploy/sync-data.sh",
-    "test": "node --disable-warning=ExperimentalWarning test.js && node --disable-warning=ExperimentalWarning test-data.js"
+    "test": "node --disable-warning=ExperimentalWarning test.js && node --disable-warning=ExperimentalWarning test-data.js && node --disable-warning=ExperimentalWarning test-features.js"
   }
 }

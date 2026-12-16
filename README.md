@@ -180,9 +180,59 @@ branch into `public/data/` (that folder is git-ignored) and serve `public/` with
 | Database path | `--db`, `SPOTS_DB` | `--db`, `SPOTS_DB` |
 | Poll interval (seconds, minimum 60) | `--interval` (default 120) | |
 | Raw JSON retention (days, 0 = forever) | `--keep-raw-days` (default 30) | |
+| Space-weather interval (seconds, minimum 300) | `--wx-interval` (default 900) | |
+| Turn space-weather collection off | `--no-wx` | |
 | Listen address and port | | `--host` (default 127.0.0.1), `--port` (default 3000), or `HOST`, `PORT` |
 
 Run `node poller.js --help` for the full list.
+
+## Map layers and panels
+
+- **Heat**: where activations happen. One activation is one activator at one reference on one UTC day, so
+  ten spots for the same park and day count once. Choose this day, the last 7 or 30 days, or all time.
+- **Bands** (bottom left): a horizontal bar for each band that has spots, POTA green and SOTA orange, all scaled to
+  the busiest band, so the chart fits any number of spots. Click a band to filter the map and list to it; click again to clear.
+- **Space weather** (bottom right): Kp (green below 4, amber at 4, red from 5), solar flux, A index, solar wind
+  speed, Bz and X-ray class at the scrubbed time, with a 24-hour Kp sparkline. Readings are stored every 15 minutes.
+- **Rovers**: activators who are moving between sites get a purple ROVER badge, a numbered trail of the sites they
+  visited so far, and the sequence in the popup. Untick Rovers to hide this.
+
+### How roving is decided
+
+Only the spots themselves are used, and only spots up to the time you are viewing, so scrubbing back shows how a rove
+looked at that moment. The thresholds are in `ROVE` in `public/roving.js`.
+
+1. **Site.** Consecutive spots for the same reference are one site. A spot for a different reference less than
+   10 minutes after the site's last spot joins the same site (a two-fer, a SOTA summit inside a park, or a corrected
+   typo). Nobody changes parks that fast.
+2. **New site.** A different reference 10 minutes or more after the last spot starts a new site. Going back to an
+   earlier reference later is a new site too.
+3. **Session.** Sites chain together while the gap between one site's last spot and the next site's first spot is at
+   most 10 hours. A longer gap (overnight, say) starts a fresh session, and only the newest session counts.
+4. **Possible trip.** The straight-line speed between two consecutive sites must be 150 km/h or less. If it is higher,
+   the same callsign was spotted in two far-apart places too quickly (a club callsign, or a wrong reference).
+   That is not a rove: the session restarts at the later site and the pair is kept as a conflict. A site with no
+   coordinates skips this check.
+5. **Roving** means the current session has 2 or more sites.
+
+Known limits: it relies on spotters, so a rover who is not spotted at a site is missed there; and straight-line
+distance is a lower bound on the real trip, so a fast but real drive across a state can occasionally be flagged
+as a conflict.
+
+## Space-weather sources
+
+Tried in this order, per value: a later source is asked only for values the earlier ones could not supply
+(or supplied too old to trust: Kp 6 h, A index 36 h, flux 72 h, wind, Bz and X-ray 3 h).
+
+1. **NOAA SWPC** (main): `https://services.swpc.noaa.gov`. Official, no key, has every value.
+2. **HamQSL / N0NBH**: `https://www.hamqsl.com/solarxml.php`. One XML file with every value. It republishes NOAA
+   data, so it protects against a SWPC endpoint or format problem rather than a NOAA outage. It states no usage terms,
+   so it is only a fallback.
+3. **GFZ Potsdam**: `https://kp.gfz.de/app/json/`. An independent geomagnetic service, but only Kp, A index and
+   solar flux. Data is CC BY 4.0: GFZ Helmholtz Centre for Geosciences.
+
+The `source` column of each stored reading says which were used. Note that "A index" is the running value in NOAA's feed
+but the daily Ap from GFZ, and HamQSL's `magneticfield` is treated as Bz.
 
 ## Data sources
 
@@ -191,3 +241,5 @@ Run `node poller.js --help` for the full list.
   https://api-db2.sota.org.uk/docs.
 - SOTA summit coordinates: SOTA's daily summit list, `https://storage.sota.org.uk/summitslist.csv`,
   loaded into the `summits` table and refreshed weekly.
+- Space weather: see above. Heat layer: [Leaflet.heat](https://github.com/Leaflet/Leaflet.heat) (BSD-2-Clause),
+  vendored in `public/vendor/leaflet-heat`.

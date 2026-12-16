@@ -119,6 +119,9 @@ const insert = (db) => {
 
 // ---------- sync-data.sh against a real (local) git remote ----------
 {
+  // Dates relative to now: the script re-exports the last few days, so fixed dates would go stale.
+  const Y = new Date(Date.now() - 86400e3).toISOString().slice(0, 10);
+  const [Yy, Ym] = Y.split('-');
   const run = (cmd, args, opts = {}) => spawnSync(cmd, args, { encoding: 'utf8', ...opts });
   const git = (cwd, ...args) => run('git', args, { cwd });
   const remote = path.join(tmp, 'remote.git');
@@ -127,8 +130,8 @@ const insert = (db) => {
   const dbFile = path.join(tmp, 'sync.db');
   const db = openDb(dbFile);
   const add = insert(db);
-  add('pota', 1, 'K1ABC', '2026-12-11T10:00:00Z');
-  add('sota', 2, 'N0CALL', '2026-12-11T11:00:00Z', { ref: 'W7W/LC-001' });
+  add('pota', 1, 'K1ABC', `${Y}T10:00:00Z`);
+  add('sota', 2, 'N0CALL', `${Y}T11:00:00Z`, { ref: 'W7W/LC-001' });
 
   const env = { ...process.env, SPOTS_DB: dbFile, SPOTSCRUB_DATA_REMOTE: remote,
     SPOTSCRUB_DATA_DIR: path.join(tmp, 'clone'), NODE: process.execPath };
@@ -142,7 +145,7 @@ const insert = (db) => {
   assert.equal(remoteLog().length, 1);
   const files = git(remote, 'ls-tree', '-r', '--name-only', 'data').stdout.split('\n');
   assert.ok(files.includes('data/index.json'));
-  assert.ok(files.includes('data/2026/12/2026-12-11.jsonl'));
+  assert.ok(files.includes(`data/${Yy}/${Ym}/${Y}.jsonl`));
   assert.ok(files.includes('README.md'));
   assert.equal(git(remote, 'rev-parse', '--verify', '--quiet', 'main').status, 1, 'main is not touched');
 
@@ -153,16 +156,16 @@ const insert = (db) => {
   assert.equal(remoteLog().length, 1);
 
   // a new spot makes exactly one new commit that adds a line to the day file
-  add('pota', 3, 'W1AW', '2026-12-11T12:00:00Z');
+  add('pota', 3, 'W1AW', `${Y}T12:00:00Z`);
   r = sync();
   assert.equal(r.status, 0, r.stderr);
   assert.equal(remoteLog().length, 2);
-  const day = git(remote, 'show', 'data:data/2026/12/2026-12-11.jsonl').stdout;
+  const day = git(remote, 'show', `data:data/${Yy}/${Ym}/${Y}.jsonl`).stdout;
   assert.equal(parseJsonl(day).length, 3);
 
   // a commit made while the push fails goes out on the next run
   const brokenEnv = { ...env, SPOTSCRUB_DATA_REMOTE: remote };
-  add('pota', 4, 'K9XYZ', '2026-12-11T13:00:00Z');
+  add('pota', 4, 'K9XYZ', `${Y}T13:00:00Z`);
   git(path.join(tmp, 'clone'), 'remote', 'set-url', '--push', 'origin', path.join(tmp, 'does-not-exist.git'));
   r = run('bash', [path.join(projectDir, 'deploy/sync-data.sh')], { env: brokenEnv });
   assert.notEqual(r.status, 0, 'a failed push is reported, not hidden');

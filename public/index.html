@@ -7,13 +7,34 @@
 <link rel="stylesheet" href="vendor/leaflet/leaflet.css">
 <style>
   * { box-sizing: border-box; }
-  body { margin: 0; font: 14px system-ui, sans-serif; display: grid; grid-template-columns: 1fr 340px; grid-template-rows: auto 1fr; height: 100vh; }
+  body { margin: 0; font: 14px system-ui, sans-serif; display: grid; grid-template-columns: 1fr 340px; grid-template-rows: auto minmax(0, 1fr) auto; height: 100vh; }
   header { grid-column: 1 / 3; padding: 8px 12px; background: #1d2733; color: #eee; display: flex; flex-wrap: wrap; gap: 14px; align-items: center; }
   header input[type=range] { flex: 1; min-width: 200px; }
   header label { display: flex; gap: 4px; align-items: center; }
   #clock { font-variant-numeric: tabular-nums; min-width: 190px; font-weight: 600; }
-  #map { height: 100%; }
-  #list { overflow-y: auto; border-left: 1px solid #ccc; }
+  #map { height: 100%; min-height: 0; }
+  #list { overflow-y: auto; border-left: 1px solid #ccc; grid-row: 2 / 4; grid-column: 2; }
+  #bottom { grid-column: 1; grid-row: 3; display: grid; grid-template-columns: minmax(0, 1fr) 250px; gap: 0; background: #f8fafc; border-top: 1px solid #ccc; max-height: 190px; }
+  #bands { padding: 6px 10px; overflow-y: auto; max-height: 190px; }
+  #bands h3, #wx h3 { margin: 0 0 4px; font-size: 12px; font-weight: 600; color: #445; text-transform: uppercase; letter-spacing: .04em; }
+  #bands h3 small { font-weight: 400; text-transform: none; letter-spacing: 0; }
+  .brow { display: grid; grid-template-columns: 44px 1fr 34px; gap: 6px; align-items: center; width: 100%; padding: 1px 0; margin: 0; border: 0; background: none; font: inherit; cursor: pointer; text-align: left; }
+  .brow:hover .bar, .brow:focus-visible .bar { outline: 2px solid #94a3b8; }
+  .brow.sel .lbl { font-weight: 700; text-decoration: underline; }
+  .brow.off { opacity: .35; }
+  .bar { display: flex; height: 14px; background: #e5e9ef; border-radius: 2px; overflow: hidden; }
+  .bar i { display: block; height: 100%; transition: width .3s ease; }
+  .bar i.pota { background: #1a8f3c; } .bar i.sota { background: #c2410c; }
+  .brow .n { font-variant-numeric: tabular-nums; text-align: right; font-size: 12px; }
+  #wx { padding: 6px 10px; border-left: 1px solid #ddd; font-size: 13px; overflow: auto; }
+  #wx dl { display: grid; grid-template-columns: auto 1fr; gap: 0 10px; margin: 0; }
+  #wx dt { color: #667; } #wx dd { margin: 0; font-variant-numeric: tabular-nums; font-weight: 600; }
+  #wx svg { display: block; margin-top: 4px; width: 100%; height: 34px; }
+  .badge { display: inline-block; font-size: 10px; font-weight: 700; letter-spacing: .05em; padding: 0 5px; border-radius: 3px; background: #7c3aed; color: #fff; vertical-align: 1px; }
+  .stop { background: none; border: 0; }
+  .stop span { display: grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; background: #7c3aed; color: #fff; font: 700 11px system-ui; border: 1.5px solid #fff; box-shadow: 0 0 3px rgba(0,0,0,.5); }
+  #list div.rover { border-left: 3px solid #7c3aed; }
+  @media (max-width: 760px) { body { grid-template-columns: 1fr; } #list { grid-column: 1; grid-row: 4; max-height: 30vh; } #bottom { grid-template-columns: 1fr; max-height: none; } }
   #list div { padding: 6px 10px; border-bottom: 1px solid #eee; cursor: pointer; }
   #list div:hover { background: #f1f5f9; }
   #list b { font-size: 15px; }
@@ -24,6 +45,7 @@
   .spot .dot { position: relative; width: 16px; height: 16px; border-radius: 50%; border: 1.5px solid #fff; box-shadow: 0 0 3px rgba(0,0,0,.5);
     transition: opacity .45s ease, transform .45s cubic-bezier(.34,1.56,.64,1); }
   .spot .dot.pota { background: #1a8f3c; } .spot .dot.sota { background: #c2410c; }
+  .spot .dot.rove { box-shadow: 0 0 0 3px #7c3aed, 0 0 3px rgba(0,0,0,.5); }
   .spot .dot.enter { opacity: 0 !important; transform: scale(.2); }
   .spot .dot.leave { opacity: 0 !important; transform: scale(.2); transition-duration: .35s; transition-timing-function: ease-in; }
   .spot .dot.born::after { content: ''; position: absolute; inset: -2px; border-radius: 50%; border: 2px solid currentColor; animation: ring .9s ease-out forwards; }
@@ -43,21 +65,34 @@
   <label><input type="checkbox" id="pota" checked> <span style="color:#6fdc8c">POTA</span></label>
   <label><input type="checkbox" id="sota" checked> <span style="color:#fdba74">SOTA</span></label>
   <label>Mode <select id="mode"><option value="">all</option></select></label>
+  <label>Heat <select id="heat"><option value="">off</option><option value="day">this day</option><option value="7">7 days</option><option value="30">30 days</option><option value="all">all time</option></select></label>
+  <label title="Activators seen at two or more sites. Trails are drawn from the sites visited so far."><input type="checkbox" id="rovers" checked> <span style="color:#c4b5fd">Rovers</span></label>
   <span id="count"></span>
 </header>
 <div id="map"></div>
 <div id="list"></div>
+<div id="bottom">
+  <section id="bands" aria-label="Spots by band"></section>
+  <section id="wx" aria-label="Space weather"></section>
+</div>
 
 <script src="vendor/leaflet/leaflet.js"></script>
+<script src="vendor/leaflet-heat/leaflet-heat.js"></script>
 <script type="module">
 import { createSource } from './source.js';
+import { detectAll, describeRove } from './roving.js';
+import { countByBand, bandOf } from './bands.js';
+import { kpLevel, pickAt, xrayClass } from './wx.js';
 const $ = (id) => document.getElementById(id);
 let source;
 const map = L.map('map', { worldCopyJump: true }).setView([39, -98], 4);
 L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { attribution: '© OpenStreetMap', maxZoom: 18 }).addTo(map);
 const layer = L.layerGroup().addTo(map);
 const COLORS = { pota: '#1a8f3c', sota: '#c2410c' };
+const roverLayer = L.layerGroup().addTo(map);
 let spots = [], markers = new Map(), timer = null, seq = 0;
+let bandFilter = null, roving = new Map(), range = { min: null, max: null };
+let roverCache = { t: null, rows: [] }, wxCache = { t: null, rows: [] }, heatLayer = null, heatKey = null;
 
 const fmtTime = (t) => new Date(t * 1000).toLocaleString([], { weekday: 'short', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', timeZoneName: 'short' });
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -68,7 +103,7 @@ async function load() {
   const mySeq = ++seq;
   $('clock').textContent = fmtTime(t);
   $('day').value = ymd(t);
-  const data = await source.spots(t, Number($('win').value));
+  const [data] = await Promise.all([source.spots(t, Number($('win').value)), refreshExtras(t)]);
   if (mySeq !== seq) return; // a newer request superseded this one
   spots = data;
   // refresh mode choices
@@ -82,7 +117,8 @@ async function load() {
 
 function render(t) {
   const win = Number($('win').value) * 60, mode = $('mode').value;
-  const shown = spots.filter((s) => $(s.source).checked && (!mode || s.mode === mode));
+  const unfiltered = spots.filter((s) => $(s.source).checked && (!mode || s.mode === mode));
+  const shown = bandFilter ? unfiltered.filter((s) => bandOf(s.freq_khz) === bandFilter) : unfiltered;
   const keep = new Set();
   for (const s of shown) {
     if (s.lat == null || s.lon == null) continue;
@@ -94,6 +130,7 @@ function render(t) {
     if (!e) {
       const dot = document.createElement('div');
       dot.className = `dot ${s.source} enter`;
+      if (isRover(s)) dot.classList.add('rove');
       const m = L.marker([s.lat, s.lon], { icon: L.divIcon({ className: 'spot', html: dot, iconSize: [16, 16] }) }).bindPopup(popup(s)).addTo(layer);
       e = { m, dot };
       markers.set(key, e);
@@ -103,6 +140,7 @@ function render(t) {
     } else {
       e.m.setLatLng([s.lat, s.lon]).setPopupContent(popup(s));
       e.dot.style.opacity = opacity;
+      e.dot.classList.toggle('rove', isRover(s));
     }
   }
   for (const [key, e] of markers) {
@@ -111,17 +149,115 @@ function render(t) {
     e.dot.classList.add('leave');
     setTimeout(() => layer.removeLayer(e.m), 400);
   }
-  $('count').textContent = `${shown.length} on the air`;
+  $('count').textContent = `${shown.length} on the air${bandFilter ? ` on ${bandFilter}` : ''}`;
+  drawRovers(shown);
+  drawBands(unfiltered);
+  drawWx(t);
   $('list').innerHTML = shown.map((s) => `
-    <div data-k="${esc(s.source)}:${esc(s.activator)}">
-      <b class="${s.source}">${esc(s.activator)}</b> <span class="dim">${s.source.toUpperCase()}</span><br>
+    <div data-k="${esc(s.source)}:${esc(s.activator)}"${isRover(s) ? ' class="rover"' : ''}>
+      <b class="${s.source}">${esc(s.activator)}</b> <span class="dim">${s.source.toUpperCase()}</span>${isRover(s) ? ' <span class="badge">ROVER</span>' : ''}<br>
       ${esc(s.ref)} ${s.ref_name ? '· ' + esc(s.ref_name) : ''}<br>
       <span class="dim">${band(s.freq_khz)} ${esc(s.mode)} · ${Math.round((t - s.spot_time) / 60)} min ago</span>
     </div>`).join('') || '<div class="dim">No spots in this window.</div>';
 }
 
-const popup = (s) => `<b>${esc(s.activator)}</b> (${s.source.toUpperCase()})<br>${esc(s.ref)} ${esc(s.ref_name)}<br>
-  ${band(s.freq_khz)} ${esc(s.mode)}<br><span class="dim">${fmtTime(s.spot_time)}<br>spotted by ${esc(s.spotter)}</span><br>${esc(s.comments)}`;
+const popup = (s) => `<b>${esc(s.activator)}</b> (${s.source.toUpperCase()})${isRover(s) ? ' <span class="badge">ROVER</span>' : ''}<br>${esc(s.ref)} ${esc(s.ref_name)}<br>
+  ${band(s.freq_khz)} ${esc(s.mode)}<br><span class="dim">${fmtTime(s.spot_time)}<br>spotted by ${esc(s.spotter)}</span><br>${esc(s.comments)}${roveNote(s)}`;
+
+// ---------- roving ----------
+const isRover = (s) => $('rovers').checked && roving.has(s.activator);
+const hhmm = (t) => new Date(t * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+function roveNote(s) {
+  const r = $('rovers').checked && roving.get(s.activator);
+  if (!r) return '';
+  const steps = r.sites.map((x, i) => `${i + 1}. ${esc(x.refs.join(' + '))} <span class="dim">${hhmm(x.start)}</span>`).join('<br>');
+  return `<hr><span class="dim">${esc(describeRove(r))}</span><br>${steps}`;
+}
+function drawRovers(shown) {
+  roverLayer.clearLayers();
+  if (!$('rovers').checked) return;
+  const seen = new Set();
+  for (const s of shown) {
+    const r = roving.get(s.activator);
+    if (!r || seen.has(s.activator)) continue;
+    seen.add(s.activator);
+    const pts = r.sites.map((x, i) => ({ x, i })).filter(({ x }) => x.lat != null && x.lon != null);
+    if (pts.length < 2) continue;
+    L.polyline(pts.map(({ x }) => [x.lat, x.lon]), { color: '#7c3aed', weight: 3, opacity: .8, dashArray: '6 6', interactive: false }).addTo(roverLayer);
+    for (const { x, i } of pts) {
+      L.marker([x.lat, x.lon], { icon: L.divIcon({ className: 'stop', html: `<span>${i + 1}</span>`, iconSize: [18, 18] }), zIndexOffset: -100 })
+        .bindTooltip(`${s.activator}: ${x.refs.join(' + ')} (${hhmm(x.start)})`).addTo(roverLayer);
+    }
+  }
+}
+
+// ---------- bands ----------
+function drawBands(rows) {
+  const counts = countByBand(rows);
+  const max = Math.max(1, ...counts.map((c) => c.total));
+  $('bands').innerHTML = `<h3>On the air by band <small>${rows.length} spot${rows.length === 1 ? '' : 's'}${bandFilter ? ' · click the band again to clear' : ' · click a band to filter'}</small></h3>` +
+    (counts.map((c) => `<button class="brow${bandFilter === c.band ? ' sel' : ''}${bandFilter && bandFilter !== c.band ? ' off' : ''}" data-band="${esc(c.band)}" aria-pressed="${bandFilter === c.band}" title="${c.pota} POTA, ${c.sota} SOTA">
+      <span class="lbl">${esc(c.band)}</span>
+      <span class="bar"><i class="pota" style="width:${(c.pota / max) * 100}%"></i><i class="sota" style="width:${(c.sota / max) * 100}%"></i></span>
+      <span class="n">${c.total}</span></button>`).join('') || '<div class="dim">No spots with a frequency in this window.</div>');
+}
+$('bands').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-band]');
+  if (!b) return;
+  bandFilter = bandFilter === b.dataset.band ? null : b.dataset.band;
+  render(Number($('slider').value));
+});
+
+// ---------- space weather ----------
+function drawWx(t) {
+  const row = pickAt(wxCache.rows, t, 3 * 3600);
+  if (!row) { $('wx').innerHTML = '<h3>Space weather</h3><div class="dim">No readings for this time.</div>'; return; }
+  const lvl = kpLevel(row.kp), f = (v, d = 0, u = '') => (v == null ? '–' : `${Number(v).toFixed(d)}${u}`);
+  const hist = wxCache.rows.filter((r) => r.kp != null && r.ts <= t && r.ts > t - 86400);
+  let spark = '';
+  if (hist.length > 1) {
+    const x = (ts) => ((ts - (t - 86400)) / 86400) * 200, y = (kp) => 32 - (Math.min(9, kp) / 9) * 30;
+    spark = `<svg viewBox="0 0 200 34" preserveAspectRatio="none" role="img" aria-label="Kp over the last 24 hours">
+      <line x1="0" x2="200" y1="${y(5)}" y2="${y(5)}" stroke="#c2271d" stroke-dasharray="3 3" stroke-width="1" vector-effect="non-scaling-stroke" opacity=".5"/>
+      <polyline fill="none" stroke="${lvl.color}" stroke-width="1.5" vector-effect="non-scaling-stroke" points="${hist.map((r) => `${x(r.ts).toFixed(1)},${y(r.kp).toFixed(1)}`).join(' ')}"/></svg>`;
+  }
+  $('wx').innerHTML = `<h3>Space weather <small class="dim">${hhmm(row.ts)}</small></h3><dl>
+    <dt>Kp</dt><dd style="color:${lvl.color}">${f(row.kp, 1)} <span class="dim">${lvl.label}</span></dd>
+    <dt>Solar flux</dt><dd>${f(row.sfi)}</dd>
+    <dt>A index</dt><dd>${f(row.a_index)}</dd>
+    <dt>Wind</dt><dd>${f(row.wind_speed, 0, ' km/s')}</dd>
+    <dt>Bz</dt><dd>${f(row.bz, 1, ' nT')}</dd>
+    <dt>X-ray</dt><dd>${esc(xrayClass(row.xray) ?? '–')}</dd></dl>${spark}`;
+}
+
+// Extra data that changes slowly: refetched only when the scrubber moves a few minutes.
+async function refreshExtras(t) {
+  const stale = (c) => c.t == null || Math.abs(t - c.t) >= 300;
+  const jobs = [];
+  if (stale(roverCache)) jobs.push(source.rovers(t).then((rows) => { roverCache = { t, rows }; }, () => { roverCache = { t, rows: [] }; }));
+  if (stale(wxCache)) jobs.push(source.wx(t - 86400, t).then((rows) => { wxCache = { t, rows }; }, () => { wxCache = { t, rows: [] }; }));
+  jobs.push(updateHeat(t));
+  await Promise.all(jobs);
+  roving = detectAll(roverCache.rows, t);
+}
+
+// ---------- heat map of activations ----------
+async function updateHeat(t) {
+  const mode = $('heat').value;
+  if (!mode) { if (heatLayer) { map.removeLayer(heatLayer); heatLayer = null; heatKey = null; } return; }
+  const dayStart = Math.floor(t / 86400) * 86400;
+  const from = mode === 'day' ? dayStart : mode === 'all' ? (range.min ?? 0) : dayStart + 86400 - Number(mode) * 86400;
+  const to = mode === 'all' ? (range.max ?? t) + 1 : dayStart + 86400;
+  const key = `${mode}:${from}:${to}`;
+  if (key === heatKey) return;
+  heatKey = key;
+  const rows = await source.heat(from, to).catch(() => []);
+  if (heatKey !== key) return; // the choice changed while loading
+  const top = Math.max(1, ...rows.map((r) => r.n));
+  const pts = rows.map((r) => [r.lat, r.lon, r.n / top]);
+  if (!heatLayer) heatLayer = L.heatLayer(pts, { radius: 22, blur: 18, minOpacity: .25, maxZoom: 9 }).addTo(map);
+  else heatLayer.setLatLngs(pts);
+}
 
 const pad = (n) => String(n).padStart(2, '0');
 const ymd = (t) => { const d = new Date(t * 1000); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
@@ -141,7 +277,8 @@ $('list').addEventListener('click', (e) => {
   if (entry) { map.setView(entry.m.getLatLng(), Math.max(map.getZoom(), 6)); entry.m.openPopup(); }
 });
 
-for (const id of ['win', 'mode', 'pota', 'sota']) $(id).addEventListener('change', () => id === 'win' ? load() : render(Number($('slider').value)));
+for (const id of ['win', 'mode', 'pota', 'sota', 'rovers']) $(id).addEventListener('change', () => id === 'win' ? load() : render(Number($('slider').value)));
+$('heat').addEventListener('change', () => { heatKey = null; load(); });
 $('slider').addEventListener('input', load);
 
 $('play').addEventListener('click', () => {
@@ -159,7 +296,7 @@ $('play').addEventListener('click', () => {
 
 (async () => {
   source = await createSource();
-  const r = await source.range();
+  const r = range = await source.range();
   if (r.min == null) { $('clock').textContent = 'No spots yet'; return; }
   $('day').min = ymd(r.min); $('day').max = ymd(r.max);
   const sl = $('slider');

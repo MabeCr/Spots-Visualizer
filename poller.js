@@ -10,6 +10,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
 import { readFileSync } from 'node:fs';
 import { resolveDbPath } from './paths.js';
+import { collectSpaceWeather } from './spacewx.js';
 
 const POTA_URL = 'https://api.pota.app/spot/activator';
 // SOTA: how many recent spots to ask for each pass. Raise it if you poll slowly.
@@ -62,6 +63,16 @@ export function openDb(path = 'spots.db') {
       name TEXT
     );
     CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
+    CREATE TABLE IF NOT EXISTS space_wx (
+      ts         INTEGER PRIMARY KEY,  -- when we collected it (unix seconds, UTC)
+      kp         REAL,                 -- planetary K (estimated, 0-9)
+      a_index    REAL,                 -- planetary A
+      sfi        REAL,                 -- 10.7 cm solar flux
+      wind_speed REAL,                 -- solar wind speed, km/s
+      bz         REAL,                 -- interplanetary magnetic field Bz, nT
+      xray       REAL,                 -- GOES 0.1-0.8 nm flux, W/m^2
+      source     TEXT                  -- which providers supplied it, e.g. 'swpc' or 'swpc+gfz'
+    );
   `);
   return db;
 }
@@ -349,6 +360,9 @@ Options:
                     Each spot stores its original JSON. After n days (default: 30)
                     that copy is cleared to keep the database small; the parsed
                     columns are kept forever. 0 keeps the raw JSON forever.
+  --wx-interval <sec>
+                    Seconds between space-weather collections (default: 900, minimum: 300)
+  --no-wx           Do not collect space weather
   -h, --help        Show this help and exit
   -v, --version     Show the version and exit
 
@@ -364,8 +378,8 @@ Related:
 Needs Node 22.13 or newer. Add --disable-warning=ExperimentalWarning after
 'node' to hide the node:sqlite warning.`;
 
-const FLAGS_WITH_VALUE = new Set(['--db', '--interval', '--keep-raw-days']);
-const FLAGS = new Set(['--once', '--help', '-h', '--version', '-v']);
+const FLAGS_WITH_VALUE = new Set(['--db', '--interval', '--keep-raw-days', '--wx-interval']);
+const FLAGS = new Set(['--once', '--no-wx', '--help', '-h', '--version', '-v']);
 
 // Returns an error message for bad command-line input, or null when it is fine.
 export function checkArgs(argv) {
@@ -375,6 +389,7 @@ export function checkArgs(argv) {
       const v = argv[i + 1];
       if (v == null || v.startsWith('--')) return `${a} needs a value`;
       if (a === '--interval' && !(Number(v) >= 60)) return '--interval must be a number of seconds, 60 or more (be polite to the feeds)';
+      if (a === '--wx-interval' && !(Number(v) >= 300)) return '--wx-interval must be a number of seconds, 300 or more';
       if (a === '--keep-raw-days' && !(Number(v) >= 0)) return '--keep-raw-days must be a number of days, 0 or more (0 keeps the raw JSON forever)';
       i++;
     } else if (!FLAGS.has(a)) {
@@ -397,6 +412,8 @@ async function main() {
   const dbPath = resolveDbPath(arg('db'));
   const intervalS = Number(arg('interval', 120));
   const keepRawDays = Number(arg('keep-raw-days', 30));
+  const wxEnabled = !process.argv.includes('--no-wx');
+  const wxIntervalS = Number(arg('wx-interval', 900));
   const once = process.argv.includes('--once');
   const db = openDb(dbPath);
 
@@ -405,6 +422,7 @@ async function main() {
 
   let running = false; // a slow pass (say, the first summit-list download) must not overlap the next
   let lastPrune = 0;
+  let lastWx = 0;
   const pass = async () => {
     if (running) { console.log(`${stamp()}  previous pass still running, skipping this one`); return; }
     running = true;
@@ -414,6 +432,15 @@ async function main() {
       if (r.summits?.loaded) console.log(`${stamp()}  loaded ${r.summits.loaded} SOTA summits`);
       if (r.summits?.error) console.log(`${stamp()}  summit list: ERROR ${r.summits.error}`);
       const now = Math.floor(Date.now() / 1000);
+      if (wxEnabled && now - lastWx >= wxIntervalS - 5) {
+        lastWx = now;
+        const w = await collectSpaceWeather(db);
+        const show = (k, label, unit = '') => (w.values?.[k] == null ? '' : ` ${label} ${Number(w.values[k].toPrecision(3))}${unit}`);
+        console.log(`${stamp()}  space wx: ${w.stored
+          ? `(${w.source})${show('kp', 'Kp')}${show('a_index', 'A')}${show('sfi', 'SFI')}${show('wind_speed', 'wind', ' km/s')}${show('bz', 'Bz', ' nT')}${show('xray', 'X-ray', ' W/m2')}`
+          : `ERROR ${w.error}`}`);
+        if (w.stored && w.errors.length) console.log(`${stamp()}  space wx: used a backup because: ${w.errors.join('; ')}`);
+      }
       if (keepRawDays > 0 && now - lastPrune > 86400) {
         lastPrune = now;
         const n = pruneRaw(db, keepRawDays, now);

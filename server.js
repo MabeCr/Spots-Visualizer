@@ -10,6 +10,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { projectDir, resolveDbPath } from './paths.js';
+import { wxBetween } from './spacewx.js';
+import { ROVE } from './public/roving.js';
 
 const arg = (name, def) => {
   const i = process.argv.indexOf(`--${name}`);
@@ -32,14 +34,34 @@ const MIME = {
 
 // The database may not exist yet (the poller creates it on first run), so open it lazily
 // and keep trying on later requests instead of crashing at startup.
+// A query parameter as a number; NaN when it is absent (Number(null) would be 0).
+const param = (url, name) => (url.searchParams.has(name) ? Number(url.searchParams.get(name)) : NaN);
+
 let queries = null;
+let rawDb = null;
 function getQueries() {
   if (queries) return queries;
   if (!fs.existsSync(DB_PATH)) return null;
   let db;
   try {
     db = new DatabaseSync(DB_PATH, { readOnly: true });
+    rawDb = db;
     queries = {
+      // Spots of activators who were at 2+ different references in (from, to]: candidates for roving.
+      rovers: db.prepare(`
+        SELECT spot_id, source, activator, ref, ref_name, freq_khz, spot_time, lat, lon FROM spots
+         WHERE spot_time > ? AND spot_time <= ? AND activator IN (
+               SELECT activator FROM spots
+                WHERE spot_time > ? AND spot_time <= ? AND ref IS NOT NULL
+                GROUP BY activator HAVING COUNT(DISTINCT ref) > 1)
+         ORDER BY activator, spot_time`),
+      // Activations (one activator at one reference on one UTC day) counted per location.
+      heat: db.prepare(`
+        SELECT ref, AVG(lat) lat, AVG(lon) lon, COUNT(*) n FROM (
+          SELECT source, activator, ref, date(spot_time, 'unixepoch') d, MAX(lat) lat, MAX(lon) lon FROM spots
+           WHERE spot_time >= ? AND spot_time < ? AND lat IS NOT NULL AND lon IS NOT NULL AND ref IS NOT NULL
+           GROUP BY source, activator, ref, d)
+        GROUP BY ref ORDER BY n DESC LIMIT 5000`),
       range: db.prepare('SELECT MIN(spot_time) min, MAX(spot_time) max FROM spots'),
       // Latest spot per (source, activator) within (t - window, t].
       at: db.prepare(`
@@ -74,6 +96,28 @@ const server = http.createServer((req, res) => {
     if (url.pathname === '/api/range') {
       const q = getQueries();
       return json(res, q ? { ...q.range.get() } : { min: null, max: null });
+    }
+    if (url.pathname === '/api/wx') {
+      const from = param(url, 'from'), to = param(url, 'to');
+      if (!Number.isFinite(from) || !Number.isFinite(to)) return json(res, { error: 'bad from or to' }, 400);
+      const q = getQueries();
+      if (!q) return json(res, []);
+      try { return json(res, wxBetween(rawDb, from, to)); } catch { return json(res, []); } // table not there yet
+    }
+    if (url.pathname === '/api/rovers') {
+      const t = param(url, 't');
+      if (!Number.isFinite(t)) return json(res, { error: 'bad t' }, 400);
+      const q = getQueries();
+      if (!q) return json(res, []);
+      const from = t - ROVE.LOOKBACK_S;
+      return json(res, q.rovers.all(from, t, from, t).map((r) => ({ ...r })));
+    }
+    if (url.pathname === '/api/heat') {
+      const from = param(url, 'from'), to = param(url, 'to');
+      if (!Number.isFinite(from) || !Number.isFinite(to)) return json(res, { error: 'bad from or to' }, 400);
+      const q = getQueries();
+      if (!q) return json(res, []);
+      return json(res, q.heat.all(from, to).map((r) => ({ ...r })));
     }
     if (url.pathname === '/api/spots') {
       const t = Number(url.searchParams.get('t'));
